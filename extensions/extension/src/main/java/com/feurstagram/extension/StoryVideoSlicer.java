@@ -51,8 +51,17 @@ final class StoryVideoSlicer {
                 checkCancelled();
                 long end = Math.min(start + STORY_LIMIT_US, duration);
                 File clip = new File(directory, "story-" + (clips.size() + 1) + ".mp4");
-                encodeClip(source, video, audio, videoFormat, start, end, clip);
-                clips.add(clip);
+                if (encodeClip(source, video, audio, videoFormat, start, end, clip)) {
+                    clips.add(clip);
+                } else {
+                    clip.delete();
+                    if (clips.isEmpty() || end != duration) throw new IOException("No frames in story clip");
+                    // A container can report padding after the last displayable video frame.
+                    if (clips.size() == 1) {
+                        clips.get(0).delete();
+                        clips.clear();
+                    }
+                }
             }
             return clips;
         } finally {
@@ -60,7 +69,7 @@ final class StoryVideoSlicer {
         }
     }
 
-    private static void encodeClip(MediaExtractor source, int video, int audio, MediaFormat input,
+    private static boolean encodeClip(MediaExtractor source, int video, int audio, MediaFormat input,
             long start, long end, File clip) throws IOException, InterruptedException {
         int width = input.getInteger(MediaFormat.KEY_WIDTH) & ~1;
         int height = input.getInteger(MediaFormat.KEY_HEIGHT) & ~1;
@@ -89,12 +98,13 @@ final class StoryVideoSlicer {
                     source.selectTrack(video);
                     try {
                         source.seekTo(start, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-                        encodeVideo(source, decoder, encoder, muxer, start, end, width, height);
+                        if (!encodeVideo(source, decoder, encoder, muxer, start, end, width, height)) return false;
                     } finally {
                         source.unselectTrack(video);
                     }
                     if (audioOut >= 0) copyAudio(source, audio, muxer, audioOut, start, end);
                     muxer.stop();
+                    return true;
                 } finally {
                     muxer.release();
                 }
@@ -106,7 +116,7 @@ final class StoryVideoSlicer {
         }
     }
 
-    private static void encodeVideo(MediaExtractor source, MediaCodec decoder, MediaCodec encoder,
+    private static boolean encodeVideo(MediaExtractor source, MediaCodec decoder, MediaCodec encoder,
             MediaMuxer muxer, long start, long end, int width, int height)
             throws IOException, InterruptedException {
         MediaCodec.BufferInfo decoded = new MediaCodec.BufferInfo();
@@ -133,11 +143,11 @@ final class StoryVideoSlicer {
                 }
                 encoder.releaseOutputBuffer(result, false);
                 if ((encoded.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                    if (firstFrame || outputTrack < 0) throw new IOException("No frames in story clip");
+                    if (firstFrame || outputTrack < 0) return false;
                     // Set the duration of the last frame without submitting a duplicate.
                     encoded.set(0, 0, end - start, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                     muxer.writeSampleData(outputTrack, ByteBuffer.allocate(0), encoded);
-                    return;
+                    return true;
                 }
                 progressed = true;
             }
