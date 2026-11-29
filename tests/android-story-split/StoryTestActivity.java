@@ -41,14 +41,11 @@ public final class StoryTestActivity extends Activity {
                     Log.i("StorySplitTest", duration + " seconds -> " + clips.size() + " clips");
                 }
                 runOnUiThread(() -> {
-                    status.setText("FeurStagram story split test\nSource video: 125 seconds");
-                    Log.i("StorySplitTest", "UI test ready");
-                    new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                        Uri input = Uri.fromFile(new File(getFilesDir(), "input-125.mp4"));
-                        if (!StoryVideoSplit.start(this, input, 125000, this, Collections.emptyList())) {
-                            Log.e("StorySplitTest", "FAIL: story splitter did not start");
-                        }
-                    }, 5000);
+                    Uri shortVideo = Uri.fromFile(new File(getFilesDir(), "input-59.mp4"));
+                    // Simulate an importer that overestimated the duration.
+                    if (!StoryVideoSplit.start(this, shortVideo, 61000, this, Collections.singletonList(shortVideo))) {
+                        Log.e("StorySplitTest", "FAIL: overestimated selection did not start");
+                    }
                 });
             } catch (Throwable failure) {
                 Log.e("StorySplitTest", "FAIL", failure);
@@ -58,6 +55,22 @@ public final class StoryTestActivity extends Activity {
 
     public void feurstagramOpenStoryClips(List<StoryVideoSplit.Clip> clips, List<?> original) {
         try {
+            if (!original.isEmpty()) {
+                if (!clips.isEmpty()) throw new AssertionError("Short source should use the original selection");
+                if (StoryVideoSplit.start(this, (Uri) original.get(0), 61000, this, original)) {
+                    throw new AssertionError("Original selection re-entered the splitter");
+                }
+                Log.i("StorySplitTest", "Original importer fallback did not re-enter the splitter");
+                status.setText("FeurStagram story split test\nSource video: 125 seconds");
+                Log.i("StorySplitTest", "UI test ready");
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    Uri input = Uri.fromFile(new File(getFilesDir(), "input-125.mp4"));
+                    if (!StoryVideoSplit.start(this, input, 125000, this, Collections.emptyList())) {
+                        Log.e("StorySplitTest", "FAIL: story splitter did not start");
+                    }
+                }, 5000);
+                return;
+            }
             if (clips.size() != 3) throw new AssertionError("125 seconds produced " + clips.size() + " clips");
             File output = new File(getFilesDir(), "125");
             if (!output.mkdir()) throw new IllegalStateException(output.toString());
