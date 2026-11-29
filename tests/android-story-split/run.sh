@@ -2,19 +2,23 @@
 set -euo pipefail
 build=build/story-split
 pkg=com.feurstagram.storytest
-trap 'adb logcat -d -s StorySplitTest MediaCodec AndroidRuntime > "$build/results/logcat.txt"' EXIT
-adb install "$build/test.apk"
+trap 'adb logcat -d -s StorySplitTest FeurstagramStorySplit MediaCodec AndroidRuntime > "$build/results/logcat.txt"' EXIT
+adb install -r "$build/test.apk"
+adb shell pm clear "$pkg"
+adb shell run-as "$pkg" mkdir -p files
 for duration in 59 60 61 120 125; do
     adb push "$build/input-$duration.mp4" "/data/local/tmp/input-$duration.mp4"
-    adb shell run-as "$pkg" cp "/data/local/tmp/input-$duration.mp4" "files/input-$duration.mp4" || {
-        adb shell run-as "$pkg" mkdir -p files
-        adb shell run-as "$pkg" cp "/data/local/tmp/input-$duration.mp4" "files/input-$duration.mp4"
-    }
+    adb shell run-as "$pkg" cp "/data/local/tmp/input-$duration.mp4" "files/input-$duration.mp4"
 done
 adb shell am start -n "$pkg/com.feurstagram.extension.StoryTestActivity"
 for attempt in $(seq 1 100); do
+    if [ ! -e "$build/recording" ] && adb logcat -d -s StorySplitTest:I | grep 'UI test ready' >/dev/null; then
+        touch "$build/recording"
+        adb shell screenrecord --size 540x960 --bit-rate 1800000 --time-limit 55 /data/local/tmp/story-test.mp4 &
+        recorder=$!
+    fi
     if adb shell run-as "$pkg" test -e files/PASS; then break; fi
-    if adb logcat -d -s StorySplitTest:E | grep -q 'FAIL'; then exit 1; fi
+    if adb logcat -d -s StorySplitTest:E FeurstagramStorySplit:W | grep -E 'FAIL|Could not split' >/dev/null; then exit 1; fi
     sleep 4
 done
 adb shell run-as "$pkg" test -e files/PASS
@@ -35,3 +39,9 @@ print(f"{sys.argv[2]}: {got:.3f} s, video and audio")
 ' "$expected" "$clip" | tee -a "$build/results/durations.txt"
     done
 done
+
+if [ -n "${recorder:-}" ]; then
+    adb shell pkill -INT screenrecord || true
+    wait "$recorder" || true
+    adb pull /data/local/tmp/story-test.mp4 "$build/results/story-test-screen.mp4"
+fi
