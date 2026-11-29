@@ -7,6 +7,7 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.net.Uri;
 
@@ -35,6 +36,14 @@ final class StoryVideoSlicer {
 
             MediaFormat videoFormat = source.getTrackFormat(video);
             long duration = videoFormat.getLong(MediaFormat.KEY_DURATION);
+            MediaMetadataRetriever metadata = new MediaMetadataRetriever();
+            try {
+                metadata.setDataSource(context, input);
+                String durationMs = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (durationMs != null) duration = Math.min(duration, Long.parseLong(durationMs) * 1000L);
+            } finally {
+                metadata.release();
+            }
             List<File> clips = new ArrayList<>();
             if (duration <= STORY_LIMIT_US) return clips;
 
@@ -55,7 +64,7 @@ final class StoryVideoSlicer {
             long start, long end, File clip) throws IOException, InterruptedException {
         int width = input.getInteger(MediaFormat.KEY_WIDTH) & ~1;
         int height = input.getInteger(MediaFormat.KEY_HEIGHT) & ~1;
-        int rotation = input.getInteger(MediaFormat.KEY_ROTATION, 0);
+        int rotation = integerOr(input, MediaFormat.KEY_ROTATION, 0);
         MediaFormat output = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
         int flexibleYuv = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
         input.setInteger(MediaFormat.KEY_COLOR_FORMAT, flexibleYuv);
@@ -224,7 +233,7 @@ final class StoryVideoSlicer {
             source.seekTo(start, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             MediaFormat format = source.getTrackFormat(audio);
             ByteBuffer data = ByteBuffer.allocateDirect(Math.max(64 * 1024,
-                    format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0)));
+                    integerOr(format, MediaFormat.KEY_MAX_INPUT_SIZE, 0)));
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             long time;
             boolean wroteAudio = false;
@@ -247,6 +256,10 @@ final class StoryVideoSlicer {
         } finally {
             source.unselectTrack(audio);
         }
+    }
+
+    private static int integerOr(MediaFormat format, String key, int fallback) {
+        return format.containsKey(key) ? format.getInteger(key) : fallback;
     }
 
     private static int findTrack(MediaExtractor source, String prefix) {
