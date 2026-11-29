@@ -1,46 +1,36 @@
 package com.feurstagram.patches.creation
 
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.ApkFileType
 import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
-import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
-import com.android.tools.smali.dexlib2.AccessFlags
-import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
-import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
-import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import app.morphe.patcher.util.smali.ExternalLabel
 import com.feurstagram.patches.quoicouview.addBridge
 import com.feurstagram.patches.shared.Constants.EXTENSION
 
 private const val SUPPORTED_VERSION = "456.0.0.53.78"
 private const val MEDIUM = "Lcom/instagram/common/gallery/Medium;"
-private const val GALLERY_ITEM = "Lcom/instagram/common/gallery/model/GalleryItem;"
 private const val LOCAL_MEDIUM = "Lcom/instagram/common/gallery/model/GalleryItem\$LocalGalleryMedium;"
-private const val BITMAP = "Landroid/graphics/Bitmap;"
-private const val COVER_INDEX = "Ljava/lang/Integer;"
 private const val SPLIT = "Lcom/feurstagram/extension/StoryVideoSplit;"
 private const val CLIP = "Lcom/feurstagram/extension/StoryVideoSplit\$Clip;"
-private const val SELECTION = "LX/0Nst;"
-private const val GALLERY_MODEL = "LX/0GMy;"
-private const val QUEUE_SELECTION = "${GALLERY_MODEL}->A1A(Ljava/util/List;)V"
+private const val ORIGINAL_ARGS = "${MEDIUM}Ljava/lang/Integer;ZZ"
 
-private object StoryGalleryFingerprint : Fingerprint(
-    name = "<init>",
-    strings = listOf("igcam_gallery_grid_controller"),
+private object SingleVideoImportFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf(MEDIUM, "Ljava/lang/Integer;", "Z", "Z"),
+    strings = listOf("gallery", "video_duration", "Camera is fully hidden."),
 )
 
-/** Route a split video's files through the same queue as separate Story selections. */
+/** Split at the single-video import shared by the gallery's tap and direct paths. */
 @Suppress("unused")
 val storyVideoSplitPatch = bytecodePatch(
     name = "Split long story videos",
-    description = "Opens a long video selected from the Story gallery as consecutive one-minute clips.",
+    description = "Opens a long video selected for a Story as consecutive one-minute clips.",
     default = true,
 ) {
-    // The destination and selection queue types are obfuscated and tied to this release.
     compatibleWith(Compatibility(
         name = "Instagram",
         packageName = "com.instagram.android",
@@ -52,112 +42,141 @@ val storyVideoSplitPatch = bytecodePatch(
     execute {
         // build.sh turns off the CLI's own version check.
         if (packageMetadata.versionName != SUPPORTED_VERSION) return@execute
-
-        val gallery = StoryGalleryFingerprint.classDef.type
-        val controller = mutableClassDefBy(gallery)
-        val select = controller.methods.singleOrNull { it.name == "FvW" }
-            ?: throw PatchException("Could not locate Story gallery tap handler")
-        val queueCall = select.instructions.singleOrNull {
-            it.opcode == Opcode.INVOKE_VIRTUAL && (it as ReferenceInstruction).reference.toString() == QUEUE_SELECTION
-        } ?: throw PatchException("Could not locate Story selection queue")
-        val queue = queueCall as FiveRegisterInstruction
-        val modelLoad = select.instructions.take(queueCall.location.index).lastOrNull {
-            it.opcode == Opcode.IGET_OBJECT && (it as TwoRegisterInstruction).registerA == queue.registerC &&
-                (it as ReferenceInstruction).reference.toString() == "${gallery}->A0z:$GALLERY_MODEL"
-        } as? TwoRegisterInstruction ?: throw PatchException("Could not locate Story gallery controller register")
+        val importVideo = SingleVideoImportFingerprint.method
+        val editor = importVideo.definingClass
+        val controller = mutableClassDefBy(editor)
 
         controller.addBridge(
-            "feurstagramQueueStorySelection",
-            listOf(GALLERY_MODEL, "Ljava/util/List;", gallery),
-            "V", registers = 8,
+            "feurstagramTryStorySplit", listOf(MEDIUM, "Ljava/lang/Integer;", "Z", "Z"),
+            "Z", registers = 12,
             """
-                iget-object v0, p2, ${gallery}->A0s:LX/0Opw;
-                invoke-interface { v0 }, LX/0Opw;->Bi9()LX/0C9T;
-                move-result-object v0
+                iget-object v0, p0, ${editor}->A0I:LX/071a;
+                iget-object v0, v0, LX/071a;->A09:LX/0KMu;
+                iget-object v0, v0, LX/0KMu;->A00:Ljava/lang/Object;
                 sget-object v1, LX/01Tq;->A00:LX/01Tq;
                 if-ne v0, v1, :original
-                const/4 v0, 0
-                invoke-interface { p1, v0 }, Ljava/util/List;->get(I)Ljava/lang/Object;
-                move-result-object v0
-                check-cast v0, $SELECTION
-                iget-object v0, v0, ${SELECTION}->A01:$GALLERY_ITEM
-                iget-object v0, v0, ${GALLERY_ITEM}->A02:$MEDIUM
+                invoke-virtual { p1 }, ${MEDIUM}->EsS()Z
+                move-result v0
                 if-eqz v0, :original
-                invoke-virtual { v0 }, ${MEDIUM}->EsS()Z
-                move-result v1
-                if-eqz v1, :original
-                invoke-virtual { v0 }, ${MEDIUM}->getDuration()I
+                invoke-virtual { p1 }, ${MEDIUM}->getDuration()I
                 move-result v2
-                iget-object v1, v0, ${MEDIUM}->A0j:Ljava/lang/String;
-                if-eqz v1, :original
+                const v0, 60000
+                if-le v2, v0, :original
+                iget-object v1, p1, ${MEDIUM}->A0j:Ljava/lang/String;
+                if-eqz v1, :file
                 invoke-static { v1 }, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
                 move-result-object v1
-                iget-object v0, p2, ${gallery}->A0X:Landroid/app/Activity;
-                invoke-static { v0, v1, v2, p2, p1 }, ${SPLIT}->start(Landroid/app/Activity;Landroid/net/Uri;ILjava/lang/Object;Ljava/util/List;)Z
+                goto :source
+                :file
+                iget-object v1, p1, ${MEDIUM}->A0e:Ljava/lang/String;
+                if-eqz v1, :original
+                new-instance v0, Ljava/io/File;
+                invoke-direct { v0, v1 }, Ljava/io/File;-><init>(Ljava/lang/String;)V
+                invoke-static { v0 }, Landroid/net/Uri;->fromFile(Ljava/io/File;)Landroid/net/Uri;
+                move-result-object v1
+                :source
+                invoke-static { p3 }, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+                move-result-object v3
+                invoke-static { p4 }, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+                move-result-object v4
+                filled-new-array { p1, p2, v3, v4 }, [Ljava/lang/Object;
+                move-result-object v4
+                invoke-static { v4 }, Ljava/util/Arrays;->asList([Ljava/lang/Object;)Ljava/util/List;
+                move-result-object v4
+                iget-object v0, p0, ${editor}->A0A:Landroid/app/Activity;
+                invoke-static { v0, v1, v2, p0, v4 }, ${SPLIT}->start(Landroid/app/Activity;Landroid/net/Uri;ILjava/lang/Object;Ljava/util/List;)Z
                 move-result v0
-                if-nez v0, :done
+                return v0
                 :original
-                invoke-virtual { p0, p1 }, $QUEUE_SELECTION
-                :done
-                return-void
+                const/4 v0, 0
+                return v0
             """,
-            AccessFlags.PRIVATE.value or AccessFlags.STATIC.value,
         )
         controller.addBridge(
             "feurstagramOpenStoryClips", listOf("Ljava/util/List;", "Ljava/util/List;"),
-            "V", registers = 11,
+            "V", registers = 13,
             """
                 invoke-interface { p1 }, Ljava/util/List;->isEmpty()Z
                 move-result v0
                 if-eqz v0, :split
-                iget-object v0, p0, ${gallery}->A0z:$GALLERY_MODEL
-                invoke-virtual { v0, p2 }, $QUEUE_SELECTION
-                return-void
-                :split
                 const/4 v0, 0
                 invoke-interface { p2, v0 }, Ljava/util/List;->get(I)Ljava/lang/Object;
-                move-result-object v0
-                check-cast v0, $SELECTION
-                iget-object v7, v0, ${SELECTION}->A02:$COVER_INDEX
-                new-instance v0, Ljava/util/ArrayList;
-                invoke-direct { v0 }, Ljava/util/ArrayList;-><init>()V
+                move-result-object v1
+                check-cast v1, $MEDIUM
+                const/4 v0, 1
+                invoke-interface { p2, v0 }, Ljava/util/List;->get(I)Ljava/lang/Object;
+                move-result-object v2
+                check-cast v2, Ljava/lang/Integer;
+                const/4 v0, 2
+                invoke-interface { p2, v0 }, Ljava/util/List;->get(I)Ljava/lang/Object;
+                move-result-object v3
+                check-cast v3, Ljava/lang/Boolean;
+                invoke-virtual { v3 }, Ljava/lang/Boolean;->booleanValue()Z
+                move-result v3
+                const/4 v0, 3
+                invoke-interface { p2, v0 }, Ljava/util/List;->get(I)Ljava/lang/Object;
+                move-result-object v4
+                check-cast v4, Ljava/lang/Boolean;
+                invoke-virtual { v4 }, Ljava/lang/Boolean;->booleanValue()Z
+                move-result v4
+                invoke-virtual { p0, v1, v2, v3, v4 }, ${editor}->${importVideo.name}($ORIGINAL_ARGS)V
+                return-void
+                :split
+                new-instance v2, Ljava/util/ArrayList;
+                invoke-direct { v2 }, Ljava/util/ArrayList;-><init>()V
                 invoke-interface { p1 }, Ljava/util/List;->iterator()Ljava/util/Iterator;
                 move-result-object v1
                 :next
                 invoke-interface { v1 }, Ljava/util/Iterator;->hasNext()Z
-                move-result v2
-                if-eqz v2, :done
+                move-result v0
+                if-eqz v0, :done
                 invoke-interface { v1 }, Ljava/util/Iterator;->next()Ljava/lang/Object;
-                move-result-object v2
-                check-cast v2, $CLIP
+                move-result-object v0
+                check-cast v0, $CLIP
                 sget-object v3, ${MEDIUM}->A0r:LX/0JUo;
-                iget-object v4, v2, ${CLIP}->file:Ljava/io/File;
-                iget v5, v2, ${CLIP}->durationMs:I
+                iget-object v4, v0, ${CLIP}->file:Ljava/io/File;
+                iget v5, v0, ${CLIP}->durationMs:I
                 const/4 v6, 3
                 invoke-virtual { v3, v4, v6, v5 }, LX/0JUo;->A06(Ljava/io/File;II)$MEDIUM
                 move-result-object v3
-                iget v5, v2, ${CLIP}->width:I
-                iget v6, v2, ${CLIP}->height:I
+                iget v5, v0, ${CLIP}->width:I
+                iget v6, v0, ${CLIP}->height:I
                 invoke-virtual { v3, v5, v6 }, ${MEDIUM}->A05(II)V
                 invoke-virtual { v4 }, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
                 move-result-object v4
                 new-instance v5, $LOCAL_MEDIUM
                 invoke-direct { v5, v3, v4 }, ${LOCAL_MEDIUM}-><init>(${MEDIUM}Ljava/lang/String;)V
-                new-instance v3, $SELECTION
-                iget-object v2, v2, ${CLIP}->thumbnail:$BITMAP
-                invoke-direct { v3, v2, v5, v7 }, ${SELECTION}-><init>(${BITMAP}${GALLERY_ITEM}${COVER_INDEX})V
-                invoke-virtual { v0, v3 }, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+                invoke-virtual { v2, v5 }, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
                 goto :next
                 :done
-                iget-object v1, p0, ${gallery}->A0z:$GALLERY_MODEL
-                invoke-virtual { v1, v0 }, $QUEUE_SELECTION
+                # Choose the editor's Separate format even if the last gallery session used Collage.
+                move-object v9, v2
+                new-instance v0, LX/0ZGU;
+                const-string v1, "SEPARATE"
+                const/4 v2, 0
+                const/4 v3, 0
+                const/4 v4, 0
+                const/4 v5, 0
+                const/4 v6, 0
+                const/4 v7, 0
+                invoke-direct/range { v0 .. v7 }, LX/0ZGU;-><init>(Ljava/lang/String;Ljava/util/List;IZZZZ)V
+                move-object v1, v0
+                move-object v0, p0
+                move-object v2, v9
+                const/4 v8, 0
+                invoke-virtual/range { v0 .. v8 }, ${editor}->A0O(LX/0ZGU;Ljava/util/List;IZZZZZ)V
                 return-void
             """,
         )
-        select.replaceInstruction(
-            queueCall.location.index,
-            "invoke-static { v${queue.registerC}, v${queue.registerD}, v${modelLoad.registerB} }, " +
-                "${gallery}->feurstagramQueueStorySelection(${GALLERY_MODEL}Ljava/util/List;${gallery})V",
+        importVideo.addInstructionsWithLabels(
+            0,
+            """
+                invoke-virtual/range { p0 .. p4 }, ${editor}->feurstagramTryStorySplit($ORIGINAL_ARGS)Z
+                move-result v0
+                if-eqz v0, :original
+                return-void
+            """.trimIndent(),
+            ExternalLabel("original", importVideo.instructions.first()),
         )
     }
 }

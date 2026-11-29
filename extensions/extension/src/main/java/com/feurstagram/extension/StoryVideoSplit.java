@@ -2,11 +2,8 @@ package com.feurstagram.extension;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
-import android.media.ThumbnailUtils;
 import android.net.Uri;
-import android.provider.MediaStore;
 import android.util.Log;
 import android.view.ViewGroup;
 import android.widget.ProgressBar;
@@ -22,11 +19,14 @@ import java.util.UUID;
 public final class StoryVideoSplit {
     private static final String TAG = "FeurstagramStorySplit";
 
+    // The fallback re-enters the original importer synchronously on the UI thread.
+    private static boolean openingOriginal;
+
     private StoryVideoSplit() {}
 
     public static boolean start(Activity activity, Uri source, int durationMs, Object gallery,
             List<?> original) {
-        if (source == null || durationMs <= StoryVideoSlicer.STORY_LIMIT_MS || unavailable(activity)) {
+        if (openingOriginal || source == null || durationMs <= StoryVideoSlicer.STORY_LIMIT_MS || unavailable(activity)) {
             return false;
         }
         Method open;
@@ -66,11 +66,18 @@ public final class StoryVideoSplit {
                     try {
                         // An empty result means the gallery overestimated the source duration.
                         // Let the native selection continue with the original.
+                        openingOriginal = clips.isEmpty();
                         open.invoke(gallery, clips, original);
-                        if (clips.isEmpty()) delete(directory);
+                        if (clips.isEmpty()) {
+                            delete(directory);
+                        } else {
+                            Toast.makeText(activity, clips.size() + " story clips ready", Toast.LENGTH_LONG).show();
+                        }
                     } catch (ReflectiveOperationException failure) {
                         reportFailure(activity, failure);
                         delete(directory);
+                    } finally {
+                        openingOriginal = false;
                     }
                 });
             } catch (Exception failure) {
@@ -107,16 +114,12 @@ public final class StoryVideoSplit {
 
     public static final class Clip {
         public final File file;
-        public final Bitmap thumbnail;
         public final int durationMs;
         public final int width;
         public final int height;
 
         private Clip(File file) throws IOException {
             this.file = file;
-            Bitmap frame = ThumbnailUtils.createVideoThumbnail(file.getPath(), MediaStore.Video.Thumbnails.MINI_KIND);
-            if (frame == null) throw new IllegalStateException("Missing story clip thumbnail");
-            thumbnail = frame;
             MediaMetadataRetriever metadata = new MediaMetadataRetriever();
             try {
                 metadata.setDataSource(file.getPath());
