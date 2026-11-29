@@ -127,6 +127,7 @@ final class StoryVideoSlicer {
         boolean firstFrame = true;
         int pendingFrame = -1;
         int outputTrack = -1;
+        MediaFormat encodedFormat = null;
         long deadline = System.nanoTime() + STALL_NS;
 
         while (true) {
@@ -134,11 +135,14 @@ final class StoryVideoSlicer {
             boolean progressed = false;
             int result = encoder.dequeueOutputBuffer(encoded, CODEC_WAIT_US);
             if (result == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                outputTrack = muxer.addTrack(encoder.getOutputFormat());
-                muxer.start();
+                encodedFormat = encoder.getOutputFormat();
                 progressed = true;
             } else if (result >= 0) {
                 if (encoded.size > 0 && (encoded.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    if (outputTrack < 0) {
+                        outputTrack = muxer.addTrack(encodedFormat);
+                        muxer.start();
+                    }
                     muxer.writeSampleData(outputTrack, encoder.getOutputBuffer(result), encoded);
                 }
                 encoder.releaseOutputBuffer(result, false);
