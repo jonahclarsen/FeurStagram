@@ -46,6 +46,8 @@ final class StoryVideoSlicer {
             }
             List<File> clips = new ArrayList<>();
             if (duration <= STORY_LIMIT_US) return clips;
+            duration = videoEnd(source, video, duration);
+            if (duration <= STORY_LIMIT_US) return clips;
 
             for (long start = 0; start < duration; start += STORY_LIMIT_US) {
                 checkCancelled();
@@ -66,6 +68,39 @@ final class StoryVideoSlicer {
             return clips;
         } finally {
             source.release();
+        }
+    }
+
+    private static long videoEnd(MediaExtractor source, int video, long duration) throws InterruptedException {
+        source.selectTrack(video);
+        try {
+            source.seekTo(Math.max(0, duration - 2_000_000), MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            long last = -1;
+            long previous = -1;
+            long time;
+            while ((time = source.getSampleTime()) >= 0) {
+                checkCancelled();
+                if (time > last) {
+                    previous = last;
+                    last = time;
+                } else if (time < last && time > previous) {
+                    previous = time;
+                }
+                source.advance();
+            }
+            // Android's MP4 extractor can include one extra frame of container
+            // padding on reordered video. Use the display timeline in that case.
+            if (previous >= 0) {
+                long frameLength = last - previous;
+                long sampleEnd = last + frameLength;
+                long padding = duration - sampleEnd;
+                if (padding > 0 && Math.abs(padding - frameLength) <= 1_000) {
+                    return Math.round(sampleEnd / 1000.0) * 1000;
+                }
+            }
+            return duration;
+        } finally {
+            source.unselectTrack(video);
         }
     }
 
